@@ -80,6 +80,17 @@ If your vault has E2EE enabled in Obsidian LiveSync, set the `OBSIDIAN_COUCH_PAS
 
 The PBKDF2 salt is auto-fetched from CouchDB (`_local/obsidian_livesync_sync_parameters`). No additional configuration is needed.
 
+**Supported LiveSync plugin settings:**
+
+| Setting | Supported | Notes |
+|---------|-----------|-------|
+| End-to-End Encryption | Yes | Must be enabled with a passphrase |
+| E2EE Algorithm | V2 (HKDF) | The current default. V1 chunks are tolerated on read for migrated vaults. |
+| Path Obfuscation | Yes | Encrypted metadata (`/\:` format) is fully supported |
+| Use Dynamic Iteration Count | Yes | Legacy chunks try dynamic first, then fall back to fixed 100k iterations |
+| Case Sensitivity | Case-insensitive only | This is the LiveSync default. Case-sensitive vaults are not supported. |
+| Chunk Algorithm | Any | Chunks written by this project use SHA-256 IDs instead of XXHash, but LiveSync reads them fine |
+
 ## MCP Server Setup
 
 ### Claude Desktop
