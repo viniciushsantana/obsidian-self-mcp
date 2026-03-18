@@ -319,3 +319,36 @@ class TestEncryptedChunkID:
         id1 = generate_encrypted_chunk_id("content A")
         id2 = generate_encrypted_chunk_id("content B")
         assert id1 != id2
+
+
+# ---------------------------------------------------------------------------
+# Task 10: PBKDF2 salt fetching from CouchDB
+# ---------------------------------------------------------------------------
+
+import base64 as _base64
+from unittest.mock import AsyncMock, MagicMock
+from obsidian_self_mcp.encryption import fetch_pbkdf2_salt
+
+
+class TestSaltFetching:
+    @pytest.mark.asyncio
+    async def test_fetch_pbkdf2_salt_success(self):
+        salt_bytes = b"\xab" * 32
+        salt_b64 = _base64.b64encode(salt_bytes).decode("ascii")
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {"pbkdf2salt": salt_b64}
+        mock_client = AsyncMock()
+        mock_client.get.return_value = mock_resp
+        result = await fetch_pbkdf2_salt(mock_client)
+        assert result == salt_bytes
+        assert len(result) == 32
+
+    @pytest.mark.asyncio
+    async def test_fetch_pbkdf2_salt_not_found_raises(self):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 404
+        mock_client = AsyncMock()
+        mock_client.get.return_value = mock_resp
+        with pytest.raises(EncryptionError):
+            await fetch_pbkdf2_salt(mock_client)

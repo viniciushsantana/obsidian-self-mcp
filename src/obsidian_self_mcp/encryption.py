@@ -366,6 +366,28 @@ def encrypt_legacy_v1_json(plaintext: str, passphrase: str) -> str:
     return f'["{ct_b64}","{iv.hex()}","{salt.hex()}"]'
 
 
+SYNC_PARAMS_DOC_ID = "_local/obsidian_livesync_sync_parameters"
+
+
+async def fetch_pbkdf2_salt(http_client) -> bytes:
+    resp = await http_client.get(f"/{SYNC_PARAMS_DOC_ID}")
+    if resp.status_code != 200:
+        raise EncryptionError(
+            f"Could not fetch sync parameters from CouchDB (status {resp.status_code}). Is E2EE enabled on this vault?"
+        )
+    doc = resp.json()
+    salt_b64 = doc.get("pbkdf2salt")
+    if not salt_b64:
+        raise EncryptionError("Sync parameters document missing 'pbkdf2salt' field")
+    try:
+        salt = base64.b64decode(salt_b64)
+    except Exception as e:
+        raise EncryptionError(f"Invalid base64 in pbkdf2salt: {e}") from e
+    if len(salt) != PBKDF2_SALT_LENGTH:
+        raise EncryptionError(f"PBKDF2 salt is {len(salt)} bytes, expected {PBKDF2_SALT_LENGTH}")
+    return salt
+
+
 def detect_encryption_version(data: str) -> str:
     """Detect encryption version from data prefix.
     Returns: 'hkdf', 'pre_hkdf', 'v1_json', 'v3', or 'unencrypted'.
