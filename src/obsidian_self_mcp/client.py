@@ -302,9 +302,8 @@ class ObsidianVaultClient:
     ) -> bool:
         """Create or update a note. Returns True on success."""
         client = await self._get_client()
+        e2ee = await self._get_e2ee()
         vault_path = path.lstrip("/")
-        doc_id = normalize_doc_id(vault_path)
-        encoded_id = encode_doc_id(doc_id)
 
         # Prepare chunks
         if is_binary:
@@ -324,10 +323,24 @@ class ObsidianVaultClient:
         # Create chunk docs
         chunk_ids = []
         for chunk_data in chunks_data:
-            chunk_id = generate_chunk_id()
+            if e2ee:
+                chunk_id = generate_encrypted_chunk_id(chunk_data)
+                encrypted_data = e2ee.encrypt_chunk(chunk_data)
+                chunk_doc = {
+                    "_id": chunk_id,
+                    "data": encrypted_data,
+                    "type": "leaf",
+                    "e_": True,
+                }
+            else:
+                chunk_id = generate_chunk_id()
+                chunk_doc = {
+                    "_id": chunk_id,
+                    "data": chunk_data,
+                    "type": "leaf",
+                }
             resp = await client.put(
-                f"/{encode_doc_id(chunk_id)}",
-                json={"_id": chunk_id, "data": chunk_data, "type": "leaf"},
+                f"/{encode_doc_id(chunk_id)}", json=chunk_doc
             )
             resp.raise_for_status()
             chunk_ids.append(chunk_id)
@@ -337,38 +350,90 @@ class ObsidianVaultClient:
         # Check existing doc
         existing = await self._get_doc(vault_path)
 
-        if existing:
-            existing["children"] = chunk_ids
-            existing["mtime"] = now_ms
-            existing["size"] = file_size
-            existing["type"] = doc_type
-            # Use the existing _id for the PUT
-            existing_id = encode_doc_id(existing["_id"])
-            resp = await client.put(f"/{existing_id}", json=existing)
-            if resp.status_code == 409:
-                # Conflict - refetch and retry once
-                fresh = await self._get_doc(vault_path)
-                if fresh:
-                    fresh["children"] = chunk_ids
-                    fresh["mtime"] = now_ms
-                    fresh["size"] = file_size
-                    fresh["type"] = doc_type
-                    fresh_id = encode_doc_id(fresh["_id"])
-                    resp = await client.put(f"/{fresh_id}", json=fresh)
-            resp.raise_for_status()
-        else:
-            new_doc = {
-                "_id": doc_id,
-                "children": chunk_ids,
+        if e2ee:
+            doc_id = e2ee.generate_obfuscated_doc_id(vault_path)
+            encrypted_path = e2ee.encrypt_metadata({
                 "path": vault_path,
-                "ctime": now_ms,
                 "mtime": now_ms,
+                "ctime": existing.get("ctime", now_ms) if existing else now_ms,
                 "size": file_size,
-                "type": doc_type,
-                "eden": {},
-            }
-            resp = await client.put(f"/{encoded_id}", json=new_doc)
-            resp.raise_for_status()
+                "children": chunk_ids,
+            })
+
+            if existing:
+                existing["path"] = encrypted_path
+                existing["children"] = []
+                existing["mtime"] = 0
+                existing["ctime"] = 0
+                existing["size"] = 0
+                existing["type"] = doc_type
+                existing_id = encode_doc_id(existing["_id"])
+                resp = await client.put(f"/{existing_id}", json=existing)
+                if resp.status_code == 409:
+                    self._doc_cache = None
+                    fresh = await self._get_doc(vault_path)
+                    if fresh:
+                        fresh["path"] = encrypted_path
+                        fresh["children"] = []
+                        fresh["mtime"] = 0
+                        fresh["ctime"] = 0
+                        fresh["size"] = 0
+                        fresh["type"] = doc_type
+                        fresh_id = encode_doc_id(fresh["_id"])
+                        resp = await client.put(f"/{fresh_id}", json=fresh)
+                resp.raise_for_status()
+            else:
+                new_doc = {
+                    "_id": doc_id,
+                    "children": [],
+                    "path": encrypted_path,
+                    "ctime": 0,
+                    "mtime": 0,
+                    "size": 0,
+                    "type": doc_type,
+                    "eden": {},
+                }
+                encoded_id = encode_doc_id(doc_id)
+                resp = await client.put(f"/{encoded_id}", json=new_doc)
+                resp.raise_for_status()
+
+            # Invalidate cache for the written path
+            if self._doc_cache is not None:
+                self._doc_cache.pop(vault_path.lower(), None)
+        else:
+            doc_id = normalize_doc_id(vault_path)
+            encoded_id = encode_doc_id(doc_id)
+
+            if existing:
+                existing["children"] = chunk_ids
+                existing["mtime"] = now_ms
+                existing["size"] = file_size
+                existing["type"] = doc_type
+                existing_id = encode_doc_id(existing["_id"])
+                resp = await client.put(f"/{existing_id}", json=existing)
+                if resp.status_code == 409:
+                    fresh = await self._get_doc(vault_path)
+                    if fresh:
+                        fresh["children"] = chunk_ids
+                        fresh["mtime"] = now_ms
+                        fresh["size"] = file_size
+                        fresh["type"] = doc_type
+                        fresh_id = encode_doc_id(fresh["_id"])
+                        resp = await client.put(f"/{fresh_id}", json=fresh)
+                resp.raise_for_status()
+            else:
+                new_doc = {
+                    "_id": doc_id,
+                    "children": chunk_ids,
+                    "path": vault_path,
+                    "ctime": now_ms,
+                    "mtime": now_ms,
+                    "size": file_size,
+                    "type": doc_type,
+                    "eden": {},
+                }
+                resp = await client.put(f"/{encoded_id}", json=new_doc)
+                resp.raise_for_status()
 
         return True
 
