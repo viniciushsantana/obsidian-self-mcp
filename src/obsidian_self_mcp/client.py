@@ -235,7 +235,7 @@ class ObsidianVaultClient:
             folder_lower = folder.strip("/").lower() + "/"
             all_docs = [
                 d for d in all_docs
-                if d.get("_id", "").lstrip("/").startswith(folder_lower)
+                if d.get("path", d.get("_id", "")).lower().lstrip("/").startswith(folder_lower)
             ]
 
         # Sort by mtime descending
@@ -759,7 +759,7 @@ class ObsidianVaultClient:
             folder_lower = folder.strip("/").lower() + "/"
             all_docs = [
                 d for d in all_docs
-                if d.get("_id", "").lstrip("/").startswith(folder_lower)
+                if d.get("path", d.get("_id", "")).lower().lstrip("/").startswith(folder_lower)
             ]
 
         tag_counts: dict[str, int] = defaultdict(int)
@@ -783,7 +783,7 @@ class ObsidianVaultClient:
             folder_lower = folder.strip("/").lower() + "/"
             all_docs = [
                 d for d in all_docs
-                if d.get("_id", "").lstrip("/").startswith(folder_lower)
+                if d.get("path", d.get("_id", "")).lower().lstrip("/").startswith(folder_lower)
             ]
 
         results = []
