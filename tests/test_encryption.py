@@ -75,3 +75,34 @@ class TestE2EEHandlerV2:
         enc1 = handler.encrypt_chunk(text)
         enc2 = handler.encrypt_chunk(text)
         assert enc1 != enc2
+
+
+# ---------------------------------------------------------------------------
+# Task 4: Metadata encryption/decryption
+# ---------------------------------------------------------------------------
+
+class TestMetadataEncryption:
+    def test_encrypt_metadata_produces_prefixed_string(self, handler):
+        props = {"path": "Notes/test.md", "mtime": 1234567890}
+        result = handler.encrypt_metadata(props)
+        assert result.startswith("/\\:")
+        inner = result[3:]
+        assert inner.startswith("%=")
+
+    def test_decrypt_metadata_round_trip(self, handler):
+        props = {
+            "path": "Notes/test.md",
+            "mtime": 1234567890,
+            "ctime": 1234567800,
+            "size": 512,
+            "children": ["child1", "child2"],
+        }
+        encrypted = handler.encrypt_metadata(props)
+        decrypted = handler.decrypt_metadata(encrypted)
+        assert decrypted == props
+
+    def test_decrypt_metadata_without_prefix_raises(self, handler):
+        # Pass a plain encrypted chunk without the /\: prefix
+        encrypted_chunk = handler.encrypt_chunk('{"key": "value"}')
+        with pytest.raises(EncryptionError):
+            handler.decrypt_metadata(encrypted_chunk)

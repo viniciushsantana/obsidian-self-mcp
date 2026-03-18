@@ -2,11 +2,13 @@
 
 Implements the same encryption scheme as obsidian-livesync:
 - V2 / HKDF-based chunk encryption (AES-256-GCM with per-chunk derived keys)
+- Metadata encryption
 """
 
 from __future__ import annotations
 
 import base64
+import json
 import os
 
 from cryptography.hazmat.primitives import hashes
@@ -123,3 +125,23 @@ class E2EEHandler:
         except Exception as exc:
             raise EncryptionError(f"Decryption failed: {exc}") from exc
         return plaintext_bytes.decode("utf-8")
+
+    # ------------------------------------------------------------------
+    # Metadata encryption
+    # ------------------------------------------------------------------
+
+    def encrypt_metadata(self, props: dict) -> str:
+        """Serialize *props* to compact JSON, encrypt it, and prepend ``/\\:``."""
+        serialized = json.dumps(props, separators=(",", ":"))
+        encrypted = self.encrypt_chunk(serialized)
+        return ENCRYPTED_META_PREFIX + encrypted
+
+    def decrypt_metadata(self, path: str) -> dict:
+        """Strip ``/\\:``, decrypt, and JSON-parse the metadata dict."""
+        if not path.startswith(ENCRYPTED_META_PREFIX):
+            raise EncryptionError(
+                f"Expected metadata prefix '{ENCRYPTED_META_PREFIX}', got: {path[:5]!r}"
+            )
+        encrypted = path[len(ENCRYPTED_META_PREFIX):]
+        plaintext = self.decrypt_chunk(encrypted)
+        return json.loads(plaintext)
