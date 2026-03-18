@@ -3,6 +3,7 @@
 Implements the same encryption scheme as obsidian-livesync:
 - V2 / HKDF-based chunk encryption (AES-256-GCM with per-chunk derived keys)
 - Metadata encryption
+- Eden dict encryption
 """
 
 from __future__ import annotations
@@ -145,3 +146,39 @@ class E2EEHandler:
         encrypted = path[len(ENCRYPTED_META_PREFIX):]
         plaintext = self.decrypt_chunk(encrypted)
         return json.loads(plaintext)
+
+    # ------------------------------------------------------------------
+    # Eden encryption
+    # ------------------------------------------------------------------
+
+    def encrypt_eden(self, eden: dict) -> dict:
+        """Encrypt an eden dict.
+
+        Returns an empty dict for empty input; otherwise wraps the encrypted
+        JSON under the ``h:++encrypted-hkdf`` key.
+        """
+        if not eden:
+            return {}
+        serialized = json.dumps(eden, separators=(",", ":"))
+        encrypted = self.encrypt_chunk(serialized)
+        return {
+            EDEN_ENCRYPTED_KEY_HKDF: {
+                "data": encrypted,
+                "epoch": 999999,
+            }
+        }
+
+    def decrypt_eden(self, eden: dict) -> dict:
+        """Decrypt an eden dict.
+
+        - Empty → empty.
+        - Contains ``h:++encrypted-hkdf`` → decrypt and JSON-parse.
+        - No encrypted key → return as-is.
+        """
+        if not eden:
+            return {}
+        if EDEN_ENCRYPTED_KEY_HKDF in eden:
+            encrypted = eden[EDEN_ENCRYPTED_KEY_HKDF]["data"]
+            plaintext = self.decrypt_chunk(encrypted)
+            return json.loads(plaintext)
+        return eden

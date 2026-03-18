@@ -106,3 +106,33 @@ class TestMetadataEncryption:
         encrypted_chunk = handler.encrypt_chunk('{"key": "value"}')
         with pytest.raises(EncryptionError):
             handler.decrypt_metadata(encrypted_chunk)
+
+
+# ---------------------------------------------------------------------------
+# Task 5: Eden encryption/decryption
+# ---------------------------------------------------------------------------
+
+class TestEdenEncryption:
+    def test_encrypt_eden_produces_hkdf_key(self, handler):
+        eden = {"someKey": "someValue", "otherKey": 42}
+        result = handler.encrypt_eden(eden)
+        assert "h:++encrypted-hkdf" in result
+        assert "data" in result["h:++encrypted-hkdf"]
+        assert result["h:++encrypted-hkdf"]["data"].startswith("%=")
+        assert result["h:++encrypted-hkdf"]["epoch"] == 999999
+
+    def test_decrypt_eden_round_trip(self, handler):
+        eden = {"key1": "value1", "key2": [1, 2, 3]}
+        encrypted = handler.encrypt_eden(eden)
+        decrypted = handler.decrypt_eden(encrypted)
+        assert decrypted == eden
+
+    def test_decrypt_eden_empty_returns_empty(self, handler):
+        assert handler.decrypt_eden({}) == {}
+
+    def test_decrypt_eden_no_encrypted_key_returns_as_is(self, handler):
+        plain = {"plainKey": "plainValue"}
+        assert handler.decrypt_eden(plain) == plain
+
+    def test_encrypt_eden_empty_returns_empty(self, handler):
+        assert handler.encrypt_eden({}) == {}
