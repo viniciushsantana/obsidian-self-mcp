@@ -5,11 +5,13 @@ Implements the same encryption scheme as obsidian-livesync:
 - Metadata encryption
 - Eden dict encryption
 - Strict-mode document validation
+- Obfuscated file document ID generation (f: prefix)
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 
@@ -221,6 +223,48 @@ class E2EEHandler:
             raise EncryptionError(
                 f"Expected obfuscated file ID (f:...) but got: {doc['_id']!r}"
             )
+
+    # ------------------------------------------------------------------
+    # Hash and obfuscated doc-ID generation
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _hash_string(key: str) -> str:
+        """SHA-256 hex digest of *key* encoded as UTF-8.
+
+        Matches LiveSync's ``hashString`` which always re-hashes the original
+        buffer (loop is effectively a single hash).
+        """
+        return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+    def generate_obfuscated_doc_id(self, vault_path: str) -> str:
+        """Generate the CouchDB document ID for an obfuscated (``f:``) entry.
+
+        Algorithm mirrors LiveSync's ``generateFileId``:
+        1. Lowercase the path.
+        2. Use lowercased path as ``filename`` (for hashing).
+        3. Copy to ``x``; if ``x`` starts with ``_``, prepend ``/``.
+        4. Extract a colon-prefix from ``x`` (everything up to and including
+           the first ``:``, if present).
+        5. Hash the passphrase, then hash ``"{hashed_passphrase}:{filename}"``.
+        6. Return ``"{colon_prefix}f:{hex_digest}"``.
+        """
+        filename = vault_path.lower()
+        x = filename
+        if x.startswith("_"):
+            x = "/" + x
+
+        # Extract colon prefix (e.g. "prefix:" → colon_prefix="prefix:")
+        colon_index = x.find(":")
+        if colon_index != -1:
+            colon_prefix = x[: colon_index + 1]
+        else:
+            colon_prefix = ""
+
+        hashed_passphrase = self._hash_string(self._passphrase)
+        combined = f"{hashed_passphrase}:{filename}"
+        hex_digest = self._hash_string(combined)
+        return f"{colon_prefix}f:{hex_digest}"
 
 
 # ---------------------------------------------------------------------------

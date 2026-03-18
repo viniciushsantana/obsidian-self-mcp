@@ -198,3 +198,43 @@ class TestValidation:
         doc = {"_id": "f:somehash"}
         with pytest.raises(EncryptionError):
             validate_no_encryption(doc)
+
+
+# ---------------------------------------------------------------------------
+# Task 7: hashString and f: document ID generation
+# ---------------------------------------------------------------------------
+
+import hashlib
+from obsidian_self_mcp.encryption import E2EEHandler
+
+
+class TestHashAndDocID:
+    def test_hash_string_is_sha256_of_utf8(self, handler):
+        key = "test-key"
+        expected = hashlib.sha256(key.encode("utf-8")).hexdigest()
+        assert handler._hash_string(key) == expected
+
+    def test_hash_string_same_regardless_of_length(self, handler):
+        for key in ["a", "ab", "a" * 100]:
+            expected = hashlib.sha256(key.encode("utf-8")).hexdigest()
+            assert handler._hash_string(key) == expected
+
+    def test_generate_obfuscated_doc_id_basic(self, handler):
+        result = handler.generate_obfuscated_doc_id("Notes/test.md")
+        assert result.startswith("f:")
+
+    def test_generate_obfuscated_doc_id_underscore_path(self, handler):
+        result = handler.generate_obfuscated_doc_id("_underscore/test.md")
+        # No colon prefix extracted, still starts with f:
+        assert result.startswith("f:")
+
+    def test_generate_obfuscated_doc_id_deterministic(self, handler):
+        path = "Notes/SomeNote.md"
+        result1 = handler.generate_obfuscated_doc_id(path)
+        result2 = handler.generate_obfuscated_doc_id(path)
+        assert result1 == result2
+
+    def test_generate_obfuscated_doc_id_case_insensitive(self, handler):
+        result_upper = handler.generate_obfuscated_doc_id("Notes/Test.md")
+        result_lower = handler.generate_obfuscated_doc_id("notes/test.md")
+        assert result_upper == result_lower
