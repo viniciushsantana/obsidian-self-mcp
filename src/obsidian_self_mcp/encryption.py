@@ -4,6 +4,7 @@ Implements the same encryption scheme as obsidian-livesync:
 - V2 / HKDF-based chunk encryption (AES-256-GCM with per-chunk derived keys)
 - Metadata encryption
 - Eden dict encryption
+- Strict-mode document validation
 """
 
 from __future__ import annotations
@@ -182,3 +183,61 @@ class E2EEHandler:
             plaintext = self.decrypt_chunk(encrypted)
             return json.loads(plaintext)
         return eden
+
+    # ------------------------------------------------------------------
+    # Strict-mode validation
+    # ------------------------------------------------------------------
+
+    def is_encrypted_chunk(self, doc: dict) -> bool:
+        """Return True if *doc* has an encrypted-chunk ID (``h:+`` prefix)."""
+        return doc["_id"].startswith("h:+")
+
+    def is_obfuscated_entry(self, doc: dict) -> bool:
+        """Return True if *doc* has an obfuscated file ID (``f:`` prefix)."""
+        return doc["_id"].startswith("f:")
+
+    def validate_chunk_doc(self, doc: dict) -> None:
+        """Assert *doc* is either syncinfo or has an ``h:+``-prefixed ID.
+
+        Raises :class:`EncryptionError` if the document looks unencrypted when
+        a passphrase is configured.
+        """
+        if doc["_id"] == "syncinfo":
+            return
+        if not doc["_id"].startswith("h:+"):
+            raise EncryptionError(
+                f"Expected encrypted chunk ID (h:+...) but got: {doc['_id']!r}"
+            )
+
+    def validate_file_doc(self, doc: dict) -> None:
+        """Assert *doc* is either syncinfo or has an ``f:``-prefixed ID.
+
+        Raises :class:`EncryptionError` if the document is not obfuscated when
+        a passphrase is configured.
+        """
+        if doc["_id"] == "syncinfo":
+            return
+        if not doc["_id"].startswith("f:"):
+            raise EncryptionError(
+                f"Expected obfuscated file ID (f:...) but got: {doc['_id']!r}"
+            )
+
+
+# ---------------------------------------------------------------------------
+# Module-level helpers (no passphrase / no handler)
+# ---------------------------------------------------------------------------
+
+
+def validate_no_encryption(doc: dict) -> None:
+    """Assert that *doc* is not encrypted when no passphrase is configured.
+
+    Raises :class:`EncryptionError` if the document ID indicates it was
+    encrypted or obfuscated by LiveSync.
+    """
+    doc_id = doc["_id"]
+    if doc_id == "syncinfo":
+        return
+    if doc_id.startswith("h:+") or doc_id.startswith("f:"):
+        raise EncryptionError(
+            f"No passphrase configured but found encrypted document: {doc_id}"
+        )

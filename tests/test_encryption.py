@@ -136,3 +136,65 @@ class TestEdenEncryption:
 
     def test_encrypt_eden_empty_returns_empty(self, handler):
         assert handler.encrypt_eden({}) == {}
+
+
+# ---------------------------------------------------------------------------
+# Task 6: Strict mode validation and document detection
+# ---------------------------------------------------------------------------
+
+from obsidian_self_mcp.encryption import validate_no_encryption
+
+
+class TestValidation:
+    def test_is_encrypted_chunk_true(self, handler):
+        doc = {"_id": "h:+somehash"}
+        assert handler.is_encrypted_chunk(doc) is True
+
+    def test_is_encrypted_chunk_false(self, handler):
+        doc = {"_id": "someregularid"}
+        assert handler.is_encrypted_chunk(doc) is False
+
+    def test_is_obfuscated_entry_true(self, handler):
+        doc = {"_id": "f:somehash"}
+        assert handler.is_obfuscated_entry(doc) is True
+
+    def test_is_obfuscated_entry_false(self, handler):
+        doc = {"_id": "someregularid"}
+        assert handler.is_obfuscated_entry(doc) is False
+
+    def test_validate_unencrypted_chunk_with_passphrase_raises(self, handler):
+        doc = {"_id": "not-an-h-plus-doc"}
+        with pytest.raises(EncryptionError):
+            handler.validate_chunk_doc(doc)
+
+    def test_validate_encrypted_chunk_with_passphrase_ok(self, handler):
+        doc = {"_id": "h:+somehash"}
+        handler.validate_chunk_doc(doc)  # should not raise
+
+    def test_validate_unencrypted_file_doc_with_passphrase_raises(self, handler):
+        doc = {"_id": "not-an-f-colon-doc"}
+        with pytest.raises(EncryptionError):
+            handler.validate_file_doc(doc)
+
+    def test_validate_obfuscated_file_doc_ok(self, handler):
+        doc = {"_id": "f:somehash"}
+        handler.validate_file_doc(doc)  # should not raise
+
+    def test_validate_syncinfo_skipped(self, handler):
+        doc = {"_id": "syncinfo"}
+        handler.validate_chunk_doc(doc)   # should not raise
+        handler.validate_file_doc(doc)    # should not raise
+
+    def test_validate_no_handler_encrypted_chunk_raises(self):
+        doc = {"_id": "h:+somehash"}
+        with pytest.raises(EncryptionError):
+            validate_no_encryption(doc)
+
+    def test_validate_no_handler_unencrypted_ok(self):
+        doc = {"_id": "normalid"}
+        validate_no_encryption(doc)  # should not raise
+
+    def test_validate_no_handler_obfuscated_raises(self):
+        doc = {"_id": "f:somehash"}
+        with pytest.raises(EncryptionError):
+            validate_no_encryption(doc)
