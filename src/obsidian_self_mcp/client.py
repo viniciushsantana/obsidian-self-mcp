@@ -530,7 +530,81 @@ class ObsidianVaultClient:
     async def search_notes(
         self, query: str, folder: str | None = None, limit: int = 20
     ) -> list[SearchResult]:
-        """Search note content using chunk scanning with reverse map."""
+        """Search note content.
+
+        For encrypted vaults, Mango regex cannot match encrypted data, so
+        we fetch and decrypt chunks in-memory.  For non-encrypted vaults,
+        the original Mango-based approach is used.
+        """
+        import re
+
+        e2ee = await self._get_e2ee()
+
+        if e2ee:
+            return await self._search_notes_encrypted(query, folder, limit)
+
+        return await self._search_notes_plain(query, folder, limit)
+
+    async def _search_notes_encrypted(
+        self, query: str, folder: str | None = None, limit: int = 20
+    ) -> list[SearchResult]:
+        """In-memory search over decrypted content for encrypted vaults."""
+        import re
+
+        all_docs = await self._get_all_file_docs()
+
+        if folder:
+            folder_lower = folder.strip("/").lower() + "/"
+            all_docs = [
+                d for d in all_docs
+                if d.get("path", "").lower().startswith(folder_lower)
+            ]
+
+        pattern = re.compile(re.escape(query), re.IGNORECASE)
+        note_matches: dict[str, list[str]] = defaultdict(list)
+
+        # Scan up to limit * 10 notes to bound work
+        scan_limit = limit * 10
+        for doc in all_docs[:scan_limit]:
+            if doc.get("type") == "newnote":
+                continue
+            chunk_ids = doc.get("children", [])
+            if not chunk_ids:
+                continue
+
+            chunks = await self._fetch_chunks(chunk_ids)
+            content = "".join(chunks.get(cid, "") for cid in chunk_ids)
+            doc_path = doc.get("path", doc.get("_id", ""))
+
+            for match in pattern.finditer(content):
+                start = max(0, match.start() - 60)
+                end = min(len(content), match.end() + 60)
+                snippet = content[start:end].replace("\n", " ").strip()
+                if start > 0:
+                    snippet = "..." + snippet
+                if end < len(content):
+                    snippet = snippet + "..."
+                note_matches[doc_path].append(snippet)
+
+            if len(note_matches) >= limit:
+                break
+
+        results = []
+        for path, snippets in note_matches.items():
+            results.append(SearchResult(
+                path=path,
+                matches=len(snippets),
+                snippets=snippets[:3],
+            ))
+        results.sort(key=lambda r: r.matches, reverse=True)
+        return results[:limit]
+
+    async def _search_notes_plain(
+        self, query: str, folder: str | None = None, limit: int = 20
+    ) -> list[SearchResult]:
+        """Mango-based search for non-encrypted vaults."""
+        import re
+
         client = await self._get_client()
 
         # Build chunk-to-parent reverse map
@@ -540,10 +614,7 @@ class ObsidianVaultClient:
             for cid in doc.get("children", []):
                 chunk_to_parent[cid] = doc
 
-        # Search chunks using Mango query with regex
-        import re
         query_escaped = re.escape(query)
-
         mango = {
             "selector": {
                 "type": "leaf",
@@ -556,7 +627,6 @@ class ObsidianVaultClient:
         resp.raise_for_status()
         matching_chunks = resp.json().get("docs", [])
 
-        # Group by parent note
         note_matches: dict[str, list[str]] = defaultdict(list)
         for chunk in matching_chunks:
             chunk_id = chunk["_id"]
@@ -565,13 +635,11 @@ class ObsidianVaultClient:
                 continue
             parent_path = parent.get("path", parent.get("_id", ""))
 
-            # Filter by folder if specified
             if folder:
                 folder_lower = folder.strip("/").lower() + "/"
                 if not parent_path.lower().startswith(folder_lower):
                     continue
 
-            # Extract snippet
             data = chunk.get("data", "")
             pattern = re.compile(re.escape(query), re.IGNORECASE)
             match = pattern.search(data)
@@ -585,13 +653,12 @@ class ObsidianVaultClient:
                     snippet = snippet + "..."
                 note_matches[parent_path].append(snippet)
 
-        # Build results sorted by match count
         results = []
         for path, snippets in note_matches.items():
             results.append(SearchResult(
                 path=path,
                 matches=len(snippets),
-                snippets=snippets[:3],  # Cap at 3 snippets per note
+                snippets=snippets[:3],
             ))
         results.sort(key=lambda r: r.matches, reverse=True)
         return results[:limit]

@@ -710,3 +710,238 @@ class TestWritePathE2EE:
         # Write should invalidate
         await client.write_note(vault_path, "new content")
         assert vault_path.lower() not in client._doc_cache
+
+
+# ---------------------------------------------------------------------------
+# Task 13: Search E2EE integration
+# ---------------------------------------------------------------------------
+
+class TestSearchE2EE:
+    """Test search_notes with in-memory decryption for encrypted vaults."""
+
+    @pytest.mark.asyncio
+    async def test_search_finds_content_in_encrypted_chunks(
+        self, handler, encrypted_config, pbkdf2_salt
+    ):
+        """search_notes should find content inside decrypted chunks."""
+        vault_path = "notes/searchable.md"
+        content = "The quick brown fox jumps over the lazy dog"
+
+        # Encrypt the content
+        encrypted_data = handler.encrypt_chunk(content)
+        chunk_id = "h:+searchchunk"
+
+        f_doc_id = handler.generate_obfuscated_doc_id(vault_path)
+        meta = {
+            "path": vault_path,
+            "mtime": 3000,
+            "ctime": 2000,
+            "size": len(content),
+            "children": [chunk_id],
+        }
+        encrypted_path = handler.encrypt_metadata(meta)
+        f_doc = {
+            "_id": f_doc_id,
+            "_rev": "1-x",
+            "path": encrypted_path,
+            "mtime": 0,
+            "ctime": 0,
+            "size": 0,
+            "children": [],
+            "type": "plain",
+            "eden": {},
+        }
+
+        chunk_doc = {
+            "_id": chunk_id,
+            "_rev": "1-c",
+            "data": encrypted_data,
+            "type": "leaf",
+            "e_": True,
+        }
+
+        mock_client = AsyncMock()
+
+        async def mock_get(url, **kwargs):
+            if "_local/obsidian_livesync_sync_parameters" in url:
+                return _salt_response(pbkdf2_salt)
+            if "/_all_docs" in url:
+                params = kwargs.get("params", {})
+                if "endkey" in params:
+                    return _make_mock_response(200, {
+                        "rows": [{"doc": f_doc, "id": f_doc_id}],
+                    })
+                else:
+                    return _make_mock_response(200, {"rows": []})
+            return _make_mock_response(404)
+
+        async def mock_post(url, **kwargs):
+            if "/_all_docs" in url:
+                return _make_mock_response(200, {
+                    "rows": [{"id": chunk_id, "doc": chunk_doc}],
+                })
+            return _make_mock_response(404)
+
+        mock_client.get = mock_get
+        mock_client.post = mock_post
+        mock_client.is_closed = False
+
+        client = ObsidianVaultClient(config=encrypted_config)
+        client._client = mock_client
+
+        results = await client.search_notes("brown fox")
+        assert len(results) == 1
+        assert results[0].path == vault_path
+        assert results[0].matches >= 1
+        assert any("brown fox" in s for s in results[0].snippets)
+
+    @pytest.mark.asyncio
+    async def test_search_no_match_in_encrypted(
+        self, handler, encrypted_config, pbkdf2_salt
+    ):
+        """search_notes should return empty when query doesn't match."""
+        vault_path = "notes/nope.md"
+        content = "Nothing interesting here"
+
+        encrypted_data = handler.encrypt_chunk(content)
+        chunk_id = "h:+nomatch"
+
+        f_doc_id = handler.generate_obfuscated_doc_id(vault_path)
+        meta = {
+            "path": vault_path,
+            "mtime": 1000,
+            "ctime": 500,
+            "size": len(content),
+            "children": [chunk_id],
+        }
+        encrypted_path = handler.encrypt_metadata(meta)
+        f_doc = {
+            "_id": f_doc_id,
+            "_rev": "1-x",
+            "path": encrypted_path,
+            "mtime": 0,
+            "ctime": 0,
+            "size": 0,
+            "children": [],
+            "type": "plain",
+            "eden": {},
+        }
+
+        chunk_doc = {
+            "_id": chunk_id,
+            "_rev": "1-c",
+            "data": encrypted_data,
+            "type": "leaf",
+            "e_": True,
+        }
+
+        mock_client = AsyncMock()
+
+        async def mock_get(url, **kwargs):
+            if "_local/obsidian_livesync_sync_parameters" in url:
+                return _salt_response(pbkdf2_salt)
+            if "/_all_docs" in url:
+                params = kwargs.get("params", {})
+                if "endkey" in params:
+                    return _make_mock_response(200, {
+                        "rows": [{"doc": f_doc, "id": f_doc_id}],
+                    })
+                else:
+                    return _make_mock_response(200, {"rows": []})
+            return _make_mock_response(404)
+
+        async def mock_post(url, **kwargs):
+            if "/_all_docs" in url:
+                return _make_mock_response(200, {
+                    "rows": [{"id": chunk_id, "doc": chunk_doc}],
+                })
+            return _make_mock_response(404)
+
+        mock_client.get = mock_get
+        mock_client.post = mock_post
+        mock_client.is_closed = False
+
+        client = ObsidianVaultClient(config=encrypted_config)
+        client._client = mock_client
+
+        results = await client.search_notes("nonexistent term")
+        assert len(results) == 0
+
+    @pytest.mark.asyncio
+    async def test_search_encrypted_with_folder_filter(
+        self, handler, encrypted_config, pbkdf2_salt
+    ):
+        """search_notes should respect folder filter for encrypted vaults."""
+        path1 = "notes/found.md"
+        path2 = "archive/old.md"
+        content = "shared keyword here"
+
+        enc_data = handler.encrypt_chunk(content)
+        chunk_id1 = "h:+c1"
+        chunk_id2 = "h:+c2"
+
+        f_id1 = handler.generate_obfuscated_doc_id(path1)
+        f_id2 = handler.generate_obfuscated_doc_id(path2)
+
+        def make_f_doc(f_id, vpath, cid):
+            meta = {
+                "path": vpath,
+                "mtime": 1000,
+                "ctime": 500,
+                "size": len(content),
+                "children": [cid],
+            }
+            return {
+                "_id": f_id,
+                "_rev": "1-x",
+                "path": handler.encrypt_metadata(meta),
+                "mtime": 0, "ctime": 0, "size": 0, "children": [],
+                "type": "plain", "eden": {},
+            }
+
+        f_doc1 = make_f_doc(f_id1, path1, chunk_id1)
+        f_doc2 = make_f_doc(f_id2, path2, chunk_id2)
+
+        chunk_doc1 = {"_id": chunk_id1, "_rev": "1-c", "data": enc_data, "type": "leaf", "e_": True}
+        chunk_doc2 = {"_id": chunk_id2, "_rev": "1-c", "data": handler.encrypt_chunk(content), "type": "leaf", "e_": True}
+
+        mock_client = AsyncMock()
+
+        async def mock_get(url, **kwargs):
+            if "_local/obsidian_livesync_sync_parameters" in url:
+                return _salt_response(pbkdf2_salt)
+            if "/_all_docs" in url:
+                params = kwargs.get("params", {})
+                if "endkey" in params:
+                    return _make_mock_response(200, {
+                        "rows": [
+                            {"doc": f_doc1, "id": f_id1},
+                            {"doc": f_doc2, "id": f_id2},
+                        ],
+                    })
+                else:
+                    return _make_mock_response(200, {"rows": []})
+            return _make_mock_response(404)
+
+        async def mock_post(url, **kwargs):
+            if "/_all_docs" in url:
+                req_keys = kwargs.get("json", {}).get("keys", [])
+                rows = []
+                for cid in req_keys:
+                    if cid == chunk_id1:
+                        rows.append({"id": cid, "doc": chunk_doc1})
+                    elif cid == chunk_id2:
+                        rows.append({"id": cid, "doc": chunk_doc2})
+                return _make_mock_response(200, {"rows": rows})
+            return _make_mock_response(404)
+
+        mock_client.get = mock_get
+        mock_client.post = mock_post
+        mock_client.is_closed = False
+
+        client = ObsidianVaultClient(config=encrypted_config)
+        client._client = mock_client
+
+        results = await client.search_notes("keyword", folder="notes")
+        assert len(results) == 1
+        assert results[0].path == path1
