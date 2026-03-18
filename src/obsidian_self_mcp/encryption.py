@@ -272,6 +272,21 @@ class E2EEHandler:
 # ---------------------------------------------------------------------------
 
 
+def detect_encryption_version(data: str) -> str:
+    """Detect encryption version from data prefix.
+    Returns: 'hkdf', 'pre_hkdf', 'v1_json', 'v3', or 'unencrypted'.
+    """
+    if data.startswith("%="):
+        return "hkdf"
+    if data.startswith("%~"):
+        return "v3"
+    if data.startswith("%"):
+        return "pre_hkdf"
+    if data.startswith("["):
+        return "v1_json"
+    return "unencrypted"
+
+
 def validate_no_encryption(doc: dict) -> None:
     """Assert that *doc* is not encrypted when no passphrase is configured.
 

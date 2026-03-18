@@ -238,3 +238,28 @@ class TestHashAndDocID:
         result_upper = handler.generate_obfuscated_doc_id("Notes/Test.md")
         result_lower = handler.generate_obfuscated_doc_id("notes/test.md")
         assert result_upper == result_lower
+
+
+# ---------------------------------------------------------------------------
+# Task 8: Version detection
+# ---------------------------------------------------------------------------
+
+from obsidian_self_mcp.encryption import detect_encryption_version
+
+
+class TestLegacyDecryption:
+    def test_detect_encryption_version_hkdf(self):
+        assert detect_encryption_version("%=abc") == "hkdf"
+
+    def test_detect_encryption_version_pre_hkdf(self):
+        data = "%" + "a" * 64 + "data"
+        assert detect_encryption_version(data) == "pre_hkdf"
+
+    def test_detect_encryption_version_v1_json(self):
+        assert detect_encryption_version('["data","iv","salt"]') == "v1_json"
+
+    def test_detect_encryption_version_v3_rejected(self):
+        assert detect_encryption_version("%~something") == "v3"
+
+    def test_detect_encryption_version_unencrypted(self):
+        assert detect_encryption_version("plain text") == "unencrypted"
