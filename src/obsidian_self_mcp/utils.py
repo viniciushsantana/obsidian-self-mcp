@@ -1,5 +1,6 @@
 """Utility functions for chunk ID generation, path normalization, and content parsing."""
 
+import hashlib
 import random
 import re
 import string
@@ -13,6 +14,12 @@ _CHUNK_CHARS = string.ascii_lowercase + string.digits
 def generate_chunk_id() -> str:
     """Generate a random chunk ID matching LiveSync format: h: + 12 alnum."""
     return "h:" + "".join(random.choice(_CHUNK_CHARS) for _ in range(12))
+
+
+def generate_encrypted_chunk_id(plaintext: str) -> str:
+    """Generate a deterministic encrypted chunk ID: h:+ + SHA-256 of plaintext."""
+    digest = hashlib.sha256(plaintext.encode("utf-8")).hexdigest()
+    return f"h:+{digest}"
 
 
 def normalize_doc_id(vault_path: str) -> str:

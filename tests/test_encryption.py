@@ -297,3 +297,25 @@ class TestLegacyDecryptionImpl:
     def test_decrypt_v3_raises(self, handler):
         with pytest.raises(EncryptionError):
             handler.decrypt_chunk_legacy("%~something")
+
+
+# ---------------------------------------------------------------------------
+# Task 9: Encrypted chunk ID generation
+# ---------------------------------------------------------------------------
+
+from obsidian_self_mcp.utils import generate_encrypted_chunk_id
+
+
+class TestEncryptedChunkID:
+    def test_generate_encrypted_chunk_id_has_prefix(self):
+        result = generate_encrypted_chunk_id("some content")
+        assert result.startswith("h:+")
+
+    def test_generate_encrypted_chunk_id_deterministic(self):
+        content = "same content"
+        assert generate_encrypted_chunk_id(content) == generate_encrypted_chunk_id(content)
+
+    def test_generate_encrypted_chunk_id_different_content(self):
+        id1 = generate_encrypted_chunk_id("content A")
+        id2 = generate_encrypted_chunk_id("content B")
+        assert id1 != id2
