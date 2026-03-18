@@ -29,3 +29,49 @@ class TestConfig:
             couch_pass="pass",
         )
         assert config.passphrase is None
+
+
+# ---------------------------------------------------------------------------
+# Task 3: Core V2 HKDF encryption
+# ---------------------------------------------------------------------------
+
+import base64
+from obsidian_self_mcp.encryption import E2EEHandler, EncryptionError
+
+
+@pytest.fixture
+def handler():
+    return E2EEHandler(passphrase="test-passphrase", pbkdf2_salt=b"\x00" * 32)
+
+
+class TestE2EEHandlerV2:
+    def test_encrypt_chunk_produces_prefixed_base64(self, handler):
+        result = handler.encrypt_chunk("hello world")
+        assert result.startswith("%=")
+        payload = result[2:]
+        decoded = base64.b64decode(payload)
+        assert len(decoded) >= 61  # 12 IV + 32 HKDF salt + at least 1 byte ciphertext + 16 tag
+
+    def test_decrypt_chunk_round_trip(self, handler):
+        plaintext = "hello world \u2014 with unicode: \u65e5\u672c\u8a9e"
+        encrypted = handler.encrypt_chunk(plaintext)
+        decrypted = handler.decrypt_chunk(encrypted)
+        assert decrypted == plaintext
+
+    def test_decrypt_chunk_wrong_passphrase_raises(self, handler):
+        encrypted = handler.encrypt_chunk("secret data")
+        wrong_handler = E2EEHandler(passphrase="wrong-passphrase", pbkdf2_salt=b"\x00" * 32)
+        with pytest.raises(EncryptionError):
+            wrong_handler.decrypt_chunk(encrypted)
+
+    def test_decrypt_chunk_corrupted_data_raises(self, handler):
+        # Too short to contain IV + HKDF salt + any ciphertext
+        short_payload = base64.b64encode(b"\x00" * 10).decode()
+        with pytest.raises(EncryptionError):
+            handler.decrypt_chunk("%=" + short_payload)
+
+    def test_encrypt_chunk_different_each_time(self, handler):
+        text = "same plaintext"
+        enc1 = handler.encrypt_chunk(text)
+        enc2 = handler.encrypt_chunk(text)
+        assert enc1 != enc2
