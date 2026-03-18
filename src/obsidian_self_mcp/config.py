@@ -10,6 +10,7 @@ class Config:
     couch_user: str = os.environ.get("OBSIDIAN_COUCH_USER", "") or os.environ.get("COUCHDB_USER", "")
     couch_pass: str = os.environ.get("OBSIDIAN_COUCH_PASS", "") or os.environ.get("COUCHDB_PASSWORD", "")
     db_name: str = os.environ.get("OBSIDIAN_COUCH_DB", "") or os.environ.get("COUCHDB_DB", "obsidian-vault")
+    passphrase: str | None = os.environ.get("OBSIDIAN_COUCH_PASSPHRASE") or os.environ.get("COUCHDB_PASSPHRASE") or None
 
     @property
     def db_url(self) -> str:
