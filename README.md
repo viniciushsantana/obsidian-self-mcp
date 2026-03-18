@@ -33,6 +33,7 @@ Obsidian has an [official CLI](https://obsidian.md/blog/introducing-obsidian-cli
 | **Graph view** | No | No |
 | **Works headless/CI** | No | Yes |
 | **MCP server** | No | Yes |
+| **E2E Encryption** | N/A (local) | Yes (AES-256-GCM) |
 | **Transport** | Local REST API | CouchDB (network) |
 
 ## Requirements
@@ -63,8 +64,21 @@ Set these environment variables:
 export OBSIDIAN_COUCH_URL="http://your-couchdb-host:5984"
 export OBSIDIAN_COUCH_USER="your-username"
 export OBSIDIAN_COUCH_PASS="your-password"
-export OBSIDIAN_COUCH_DB="obsidian-vault"    # optional, defaults to "obsidian-vault"
+export OBSIDIAN_COUCH_DB="obsidian-vault"           # optional, defaults to "obsidian-vault"
+export OBSIDIAN_COUCH_PASSPHRASE="your-passphrase"  # optional, for E2EE vaults
 ```
+
+### End-to-End Encryption (E2EE)
+
+If your vault has E2EE enabled in Obsidian LiveSync, set the `OBSIDIAN_COUCH_PASSPHRASE` environment variable to your encryption passphrase. When set:
+
+- All read operations transparently decrypt chunk data and metadata
+- All write operations encrypt data using V2 HKDF (AES-256-GCM)
+- Strict mode is enforced — unencrypted documents in an encrypted vault (or vice versa) will raise an error
+- Path obfuscation (`f:` document IDs) is fully supported
+- Legacy V1 encrypted chunks are tolerated on read (migrated vaults)
+
+The PBKDF2 salt is auto-fetched from CouchDB (`_local/obsidian_livesync_sync_parameters`). No additional configuration is needed.
 
 ## MCP Server Setup
 
@@ -82,7 +96,8 @@ Add to your Claude Desktop config (`~/Library/Application Support/Claude/claude_
         "OBSIDIAN_COUCH_URL": "http://your-couchdb-host:5984",
         "OBSIDIAN_COUCH_USER": "your-username",
         "OBSIDIAN_COUCH_PASS": "your-password",
-        "OBSIDIAN_COUCH_DB": "obsidian-vault"
+        "OBSIDIAN_COUCH_DB": "obsidian-vault",
+        "OBSIDIAN_COUCH_PASSPHRASE": "your-passphrase"
       }
     }
   }
@@ -103,7 +118,8 @@ Add to your Claude Code settings (`.claude/settings.json` or global):
         "OBSIDIAN_COUCH_URL": "http://your-couchdb-host:5984",
         "OBSIDIAN_COUCH_USER": "your-username",
         "OBSIDIAN_COUCH_PASS": "your-password",
-        "OBSIDIAN_COUCH_DB": "obsidian-vault"
+        "OBSIDIAN_COUCH_DB": "obsidian-vault",
+        "OBSIDIAN_COUCH_PASSPHRASE": "your-passphrase"
       }
     }
   }
@@ -182,6 +198,8 @@ obsidian tree                            # alias
 LiveSync splits each note into a parent document (metadata + ordered list of chunk IDs) and one or more chunk documents (the actual content). This tool handles all of that transparently — reads reassemble chunks in order, writes create proper chunk documents, and deletes clean up both the parent and all chunks.
 
 Document IDs are lowercased vault paths. Paths starting with `_` (like `_Changelog/`) get a `/` prefix since CouchDB reserves `_`-prefixed IDs.
+
+When E2EE is enabled, chunk data is encrypted with AES-256-GCM (V2 HKDF key derivation), document IDs use `h:+` prefix (encrypted chunks) and `f:` prefix (path-obfuscated file docs), and metadata (path, timestamps, size, children) is encrypted in the `path` field.
 
 ## License
 
