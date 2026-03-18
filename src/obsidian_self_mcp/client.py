@@ -440,16 +440,21 @@ class ObsidianVaultClient:
     async def append_note(self, path: str, content: str) -> bool:
         """Append content to an existing note. Returns True on success."""
         client = await self._get_client()
+        e2ee = await self._get_e2ee()
+        vault_path = path.lstrip("/")
 
         doc = await self._get_doc(path)
         if not doc:
             raise ValueError(f"Note not found: {path}")
 
+        # Work on a copy to avoid mutating the cache
+        doc = dict(doc)
+
         children = doc.get("children", [])
         if not children:
             raise ValueError(f"Note has no chunks: {path}")
 
-        # Fetch all chunks to compute total size
+        # Fetch all chunks (already decrypted by _fetch_chunks)
         chunks = await self._fetch_chunks(children)
 
         # Get last chunk and append
@@ -458,10 +463,24 @@ class ObsidianVaultClient:
         new_data = last_data + content
 
         # Create new chunk with appended content
-        new_chunk_id = generate_chunk_id()
+        if e2ee:
+            new_chunk_id = generate_encrypted_chunk_id(new_data)
+            encrypted_data = e2ee.encrypt_chunk(new_data)
+            chunk_doc = {
+                "_id": new_chunk_id,
+                "data": encrypted_data,
+                "type": "leaf",
+                "e_": True,
+            }
+        else:
+            new_chunk_id = generate_chunk_id()
+            chunk_doc = {
+                "_id": new_chunk_id,
+                "data": new_data,
+                "type": "leaf",
+            }
         resp = await client.put(
-            f"/{encode_doc_id(new_chunk_id)}",
-            json={"_id": new_chunk_id, "data": new_data, "type": "leaf"},
+            f"/{encode_doc_id(new_chunk_id)}", json=chunk_doc
         )
         resp.raise_for_status()
 
@@ -473,27 +492,62 @@ class ObsidianVaultClient:
             else:
                 total_size += len(chunks.get(cid, "").encode("utf-8"))
 
-        # Update doc
-        doc["children"][-1] = new_chunk_id
-        doc["mtime"] = int(time.time() * 1000)
-        doc["size"] = total_size
+        now_ms = int(time.time() * 1000)
+
+        # Build new children list
+        new_children = list(children)
+        new_children[-1] = new_chunk_id
+
+        if e2ee:
+            # Re-encrypt metadata with updated children and size
+            encrypted_path = e2ee.encrypt_metadata({
+                "path": vault_path,
+                "mtime": now_ms,
+                "ctime": doc.get("ctime", now_ms),
+                "size": total_size,
+                "children": new_children,
+            })
+            doc["path"] = encrypted_path
+            doc["children"] = []
+            doc["mtime"] = 0
+            doc["ctime"] = 0
+            doc["size"] = 0
+        else:
+            doc["children"] = new_children
+            doc["mtime"] = now_ms
+            doc["size"] = total_size
 
         doc_encoded = encode_doc_id(doc["_id"])
         resp = await client.put(f"/{doc_encoded}", json=doc)
         if resp.status_code == 409:
+            self._doc_cache = None
             fresh = await self._get_doc(path)
             if fresh:
-                fresh["children"][-1] = new_chunk_id
-                fresh["mtime"] = int(time.time() * 1000)
-                fresh["size"] = total_size
+                fresh = dict(fresh)
+                if e2ee:
+                    fresh["path"] = encrypted_path
+                    fresh["children"] = []
+                    fresh["mtime"] = 0
+                    fresh["ctime"] = 0
+                    fresh["size"] = 0
+                else:
+                    fresh["children"] = new_children
+                    fresh["mtime"] = int(time.time() * 1000)
+                    fresh["size"] = total_size
                 fresh_id = encode_doc_id(fresh["_id"])
                 resp = await client.put(f"/{fresh_id}", json=fresh)
         resp.raise_for_status()
+
+        # Invalidate cache
+        if self._doc_cache is not None:
+            self._doc_cache.pop(vault_path.lower(), None)
+
         return True
 
     async def delete_note(self, path: str) -> bool:
         """Delete a note and all its chunks. Returns True on success."""
         client = await self._get_client()
+        vault_path = path.lstrip("/")
 
         doc = await self._get_doc(path)
         if not doc:
@@ -523,6 +577,11 @@ class ObsidianVaultClient:
                     f"/{fresh_id}", params={"rev": fresh["_rev"]}
                 )
         resp.raise_for_status()
+
+        # Invalidate cache
+        if self._doc_cache is not None:
+            self._doc_cache.pop(vault_path.lower(), None)
+
         return True
 
     # ── Search ─────────────────────────────────────────────────────

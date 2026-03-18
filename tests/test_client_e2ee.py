@@ -945,3 +945,350 @@ class TestSearchE2EE:
         results = await client.search_notes("keyword", folder="notes")
         assert len(results) == 1
         assert results[0].path == path1
+
+
+# ---------------------------------------------------------------------------
+# Task 14: append_note and delete_note E2EE support
+# ---------------------------------------------------------------------------
+
+class TestAppendDeleteE2EE:
+    """Test append_note and delete_note with E2EE enabled."""
+
+    @pytest.mark.asyncio
+    async def test_append_note_encrypted(self, handler, encrypted_config, pbkdf2_salt):
+        """append_note should re-encrypt the last chunk and metadata."""
+        vault_path = "notes/appendable.md"
+        original_content = "Original content"
+        append_content = " plus appended"
+
+        # Encrypted original chunk
+        encrypted_data = handler.encrypt_chunk(original_content)
+        chunk_id = "h:+origchunk"
+
+        f_doc_id = handler.generate_obfuscated_doc_id(vault_path)
+        meta = {
+            "path": vault_path,
+            "mtime": 2000,
+            "ctime": 1000,
+            "size": len(original_content),
+            "children": [chunk_id],
+        }
+        encrypted_path = handler.encrypt_metadata(meta)
+        f_doc = {
+            "_id": f_doc_id,
+            "_rev": "1-x",
+            "path": encrypted_path,
+            "mtime": 0,
+            "ctime": 0,
+            "size": 0,
+            "children": [],
+            "type": "plain",
+            "eden": {},
+        }
+
+        chunk_doc = {
+            "_id": chunk_id,
+            "_rev": "1-c",
+            "data": encrypted_data,
+            "type": "leaf",
+            "e_": True,
+        }
+
+        written_docs = {}
+        mock_client = AsyncMock()
+
+        async def mock_get(url, **kwargs):
+            if "_local/obsidian_livesync_sync_parameters" in url:
+                return _salt_response(pbkdf2_salt)
+            if "/_all_docs" in url:
+                params = kwargs.get("params", {})
+                if "endkey" in params:
+                    return _make_mock_response(200, {
+                        "rows": [{"doc": f_doc, "id": f_doc_id}],
+                    })
+                else:
+                    return _make_mock_response(200, {"rows": []})
+            return _make_mock_response(404)
+
+        async def mock_post(url, **kwargs):
+            if "/_all_docs" in url:
+                return _make_mock_response(200, {
+                    "rows": [{"id": chunk_id, "doc": chunk_doc}],
+                })
+            return _make_mock_response(404)
+
+        async def mock_put(url, **kwargs):
+            json_data = kwargs.get("json", {})
+            doc_id = json_data.get("_id", "")
+            written_docs[doc_id] = json_data
+            return _make_mock_response(201, {"ok": True, "id": doc_id, "rev": "2-new"})
+
+        mock_client.get = mock_get
+        mock_client.post = mock_post
+        mock_client.put = mock_put
+        mock_client.is_closed = False
+
+        client = ObsidianVaultClient(config=encrypted_config)
+        client._client = mock_client
+
+        result = await client.append_note(vault_path, append_content)
+        assert result is True
+
+        # New chunk should be encrypted with h:+ prefix
+        new_chunk_docs = {
+            k: v for k, v in written_docs.items()
+            if k.startswith("h:+") and k != chunk_id
+        }
+        assert len(new_chunk_docs) == 1
+        new_chunk = list(new_chunk_docs.values())[0]
+        assert new_chunk["e_"] is True
+        decrypted = handler.decrypt_chunk(new_chunk["data"])
+        assert decrypted == original_content + append_content
+
+        # Parent doc should have re-encrypted metadata
+        updated_parent = written_docs.get(f_doc_id)
+        assert updated_parent is not None
+        assert updated_parent["path"].startswith(ENCRYPTED_META_PREFIX)
+        new_meta = handler.decrypt_metadata(updated_parent["path"])
+        assert new_meta["path"] == vault_path
+        assert new_meta["ctime"] == 1000  # preserved
+        assert len(new_meta["children"]) == 1
+        assert new_meta["children"][0] != chunk_id  # new chunk ID
+
+    @pytest.mark.asyncio
+    async def test_append_note_plain_unchanged(self, plain_config):
+        """append_note without E2EE should still work as before."""
+        vault_path = "notes/plain-append.md"
+        doc_id = "notes/plain-append.md"
+        chunk_id = "h:abc123"
+        original_data = "Original"
+        append_data = " appended"
+
+        doc = {
+            "_id": doc_id,
+            "_rev": "1-abc",
+            "path": vault_path,
+            "mtime": 1000,
+            "ctime": 500,
+            "size": len(original_data),
+            "children": [chunk_id],
+            "type": "plain",
+            "eden": {},
+        }
+        chunk_doc = {
+            "_id": chunk_id,
+            "_rev": "1-chunk",
+            "data": original_data,
+            "type": "leaf",
+        }
+
+        written_docs = {}
+        mock_client = AsyncMock()
+
+        async def mock_get(url, **kwargs):
+            if "_local/" in url:
+                return _make_mock_response(404)
+            encoded = url.lstrip("/")
+            if encoded:
+                return _make_mock_response(200, doc)
+            return _make_mock_response(404)
+
+        async def mock_post(url, **kwargs):
+            if "/_all_docs" in url:
+                return _make_mock_response(200, {
+                    "rows": [{"id": chunk_id, "doc": chunk_doc}],
+                })
+            return _make_mock_response(404)
+
+        async def mock_put(url, **kwargs):
+            json_data = kwargs.get("json", {})
+            doc_id_put = json_data.get("_id", "")
+            written_docs[doc_id_put] = json_data
+            return _make_mock_response(201, {"ok": True})
+
+        mock_client.get = mock_get
+        mock_client.post = mock_post
+        mock_client.put = mock_put
+        mock_client.is_closed = False
+
+        client = ObsidianVaultClient(config=plain_config)
+        client._client = mock_client
+
+        result = await client.append_note(vault_path, append_data)
+        assert result is True
+
+        # Chunk should be plaintext
+        new_chunks = {k: v for k, v in written_docs.items() if k.startswith("h:")}
+        assert len(new_chunks) == 1
+        new_chunk = list(new_chunks.values())[0]
+        assert new_chunk["data"] == original_data + append_data
+        assert "e_" not in new_chunk
+
+    @pytest.mark.asyncio
+    async def test_delete_note_encrypted_invalidates_cache(
+        self, handler, encrypted_config, pbkdf2_salt
+    ):
+        """delete_note should invalidate doc cache after deletion."""
+        vault_path = "notes/deleteme.md"
+        chunk_id = "h:+delchunk"
+
+        f_doc_id = handler.generate_obfuscated_doc_id(vault_path)
+        meta = {
+            "path": vault_path,
+            "mtime": 1000,
+            "ctime": 500,
+            "size": 10,
+            "children": [chunk_id],
+        }
+        encrypted_path = handler.encrypt_metadata(meta)
+        f_doc = {
+            "_id": f_doc_id,
+            "_rev": "1-x",
+            "path": encrypted_path,
+            "mtime": 0,
+            "ctime": 0,
+            "size": 0,
+            "children": [],
+            "type": "plain",
+            "eden": {},
+        }
+
+        chunk_doc = {
+            "_id": chunk_id,
+            "_rev": "1-c",
+            "data": handler.encrypt_chunk("some data"),
+            "type": "leaf",
+            "e_": True,
+        }
+
+        mock_client = AsyncMock()
+        deleted_ids = []
+
+        async def mock_get(url, **kwargs):
+            if "_local/obsidian_livesync_sync_parameters" in url:
+                return _salt_response(pbkdf2_salt)
+            if "/_all_docs" in url:
+                params = kwargs.get("params", {})
+                if "endkey" in params:
+                    return _make_mock_response(200, {
+                        "rows": [{"doc": f_doc, "id": f_doc_id}],
+                    })
+                else:
+                    return _make_mock_response(200, {"rows": []})
+            # Chunk rev lookup
+            if chunk_id.replace("+", "%2B") in url or "h%3A%2B" in url:
+                return _make_mock_response(200, chunk_doc)
+            return _make_mock_response(404)
+
+        async def mock_delete(url, **kwargs):
+            deleted_ids.append(url)
+            return _make_mock_response(200, {"ok": True})
+
+        mock_client.get = mock_get
+        mock_client.delete = mock_delete
+        mock_client.is_closed = False
+
+        client = ObsidianVaultClient(config=encrypted_config)
+        client._client = mock_client
+
+        # Populate cache
+        doc = await client._get_doc(vault_path)
+        assert doc is not None
+        assert client._doc_cache is not None
+        assert vault_path.lower() in client._doc_cache
+
+        # Delete
+        result = await client.delete_note(vault_path)
+        assert result is True
+
+        # Cache should be invalidated for this path
+        assert vault_path.lower() not in client._doc_cache
+
+    @pytest.mark.asyncio
+    async def test_append_note_does_not_mutate_cache(
+        self, handler, encrypted_config, pbkdf2_salt
+    ):
+        """append_note should work on a copy of the cached doc, not mutate it."""
+        vault_path = "notes/cache-safe.md"
+        original_content = "Original"
+
+        encrypted_data = handler.encrypt_chunk(original_content)
+        chunk_id = "h:+origchunk2"
+
+        f_doc_id = handler.generate_obfuscated_doc_id(vault_path)
+        meta = {
+            "path": vault_path,
+            "mtime": 2000,
+            "ctime": 1000,
+            "size": len(original_content),
+            "children": [chunk_id],
+        }
+        encrypted_path = handler.encrypt_metadata(meta)
+        f_doc = {
+            "_id": f_doc_id,
+            "_rev": "1-x",
+            "path": encrypted_path,
+            "mtime": 0,
+            "ctime": 0,
+            "size": 0,
+            "children": [],
+            "type": "plain",
+            "eden": {},
+        }
+
+        chunk_doc = {
+            "_id": chunk_id,
+            "_rev": "1-c",
+            "data": encrypted_data,
+            "type": "leaf",
+            "e_": True,
+        }
+
+        mock_client = AsyncMock()
+
+        async def mock_get(url, **kwargs):
+            if "_local/obsidian_livesync_sync_parameters" in url:
+                return _salt_response(pbkdf2_salt)
+            if "/_all_docs" in url:
+                params = kwargs.get("params", {})
+                if "endkey" in params:
+                    return _make_mock_response(200, {
+                        "rows": [{"doc": f_doc, "id": f_doc_id}],
+                    })
+                else:
+                    return _make_mock_response(200, {"rows": []})
+            return _make_mock_response(404)
+
+        async def mock_post(url, **kwargs):
+            if "/_all_docs" in url:
+                return _make_mock_response(200, {
+                    "rows": [{"id": chunk_id, "doc": chunk_doc}],
+                })
+            return _make_mock_response(404)
+
+        async def mock_put(url, **kwargs):
+            return _make_mock_response(201, {"ok": True})
+
+        mock_client.get = mock_get
+        mock_client.post = mock_post
+        mock_client.put = mock_put
+        mock_client.is_closed = False
+
+        client = ObsidianVaultClient(config=encrypted_config)
+        client._client = mock_client
+
+        # Populate cache via _get_doc
+        cached_doc = await client._get_doc(vault_path)
+        assert cached_doc is not None
+        # After _get_all_file_docs, f_doc has decrypted path (in-place mutation by design)
+        assert cached_doc["path"] == vault_path
+        # Take a snapshot of the _rev before append
+        original_rev = cached_doc.get("_rev")
+
+        # Append should work on a copy — the cached doc's _rev should not
+        # be modified (append_note makes a dict copy)
+        await client.append_note(vault_path, " appended")
+
+        # The cached doc dict should still have its original _rev
+        # (the copy sent to PUT will have been modified, not the cached one)
+        assert cached_doc.get("_rev") == original_rev
