@@ -149,10 +149,13 @@ class E2EEHandler:
     def _decrypt_pre_hkdf(self, data: str) -> str:
         if len(data) < 65:
             raise EncryptionError("Pre-HKDF payload too short")
-        iv = bytes.fromhex(data[1:33])
-        salt = bytes.fromhex(data[33:65])
-        ct_b64 = data[65:]
-        ct = base64.b64decode(ct_b64)
+        try:
+            iv = bytes.fromhex(data[1:33])
+            salt = bytes.fromhex(data[33:65])
+            ct_b64 = data[65:]
+            ct = base64.b64decode(ct_b64)
+        except (ValueError, Exception) as e:
+            raise EncryptionError(f"Malformed pre-HKDF payload: {e}") from e
         for auto_calc in (True, False):
             try:
                 key = _legacy_derive_key(self._passphrase, salt, auto_calc)
@@ -171,9 +174,12 @@ class E2EEHandler:
         if not isinstance(parts, list) or len(parts) != 3:
             raise EncryptionError("V1 JSON array must have exactly 3 elements")
         ct_b64, iv_hex, salt_hex = parts
-        ct = base64.b64decode(ct_b64)
-        iv = bytes.fromhex(iv_hex)
-        salt = bytes.fromhex(salt_hex)
+        try:
+            ct = base64.b64decode(ct_b64)
+            iv = bytes.fromhex(iv_hex)
+            salt = bytes.fromhex(salt_hex)
+        except (ValueError, Exception) as e:
+            raise EncryptionError(f"Malformed V1 JSON payload: {e}") from e
         for auto_calc in (True, False):
             try:
                 key = _legacy_derive_key(self._passphrase, salt, auto_calc)
@@ -203,7 +209,10 @@ class E2EEHandler:
             )
         encrypted = path[len(ENCRYPTED_META_PREFIX):]
         plaintext = self.decrypt_chunk(encrypted)
-        return json.loads(plaintext)
+        try:
+            return json.loads(plaintext)
+        except json.JSONDecodeError as e:
+            raise EncryptionError(f"Decrypted metadata is not valid JSON: {e}") from e
 
     # ------------------------------------------------------------------
     # Eden encryption
@@ -247,11 +256,11 @@ class E2EEHandler:
 
     def is_encrypted_chunk(self, doc: dict) -> bool:
         """Return True if *doc* has an encrypted-chunk ID (``h:+`` prefix)."""
-        return doc["_id"].startswith("h:+")
+        return doc.get("_id", "").startswith("h:+")
 
     def is_obfuscated_entry(self, doc: dict) -> bool:
         """Return True if *doc* has an obfuscated file ID (``f:`` prefix)."""
-        return doc["_id"].startswith("f:")
+        return doc.get("_id", "").startswith("f:")
 
     def validate_chunk_doc(self, doc: dict) -> None:
         """Assert *doc* is either syncinfo or has an ``h:+``-prefixed ID.
@@ -259,11 +268,12 @@ class E2EEHandler:
         Raises :class:`EncryptionError` if the document looks unencrypted when
         a passphrase is configured.
         """
-        if doc["_id"] == "syncinfo":
+        doc_id = doc.get("_id", "")
+        if doc_id == "syncinfo":
             return
-        if not doc["_id"].startswith("h:+"):
+        if not doc_id.startswith("h:+"):
             raise EncryptionError(
-                f"Expected encrypted chunk ID (h:+...) but got: {doc['_id']!r}"
+                f"Expected encrypted chunk ID (h:+...) but got: {doc_id!r}"
             )
 
     def validate_file_doc(self, doc: dict) -> None:
@@ -272,11 +282,12 @@ class E2EEHandler:
         Raises :class:`EncryptionError` if the document is not obfuscated when
         a passphrase is configured.
         """
-        if doc["_id"] == "syncinfo":
+        doc_id = doc.get("_id", "")
+        if doc_id == "syncinfo":
             return
-        if not doc["_id"].startswith("f:"):
+        if not doc_id.startswith("f:"):
             raise EncryptionError(
-                f"Expected obfuscated file ID (f:...) but got: {doc['_id']!r}"
+                f"Expected obfuscated file ID (f:...) but got: {doc_id!r}"
             )
 
     # ------------------------------------------------------------------

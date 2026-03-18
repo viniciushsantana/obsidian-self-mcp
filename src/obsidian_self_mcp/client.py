@@ -342,7 +342,12 @@ class ObsidianVaultClient:
             resp = await client.put(
                 f"/{encode_doc_id(chunk_id)}", json=chunk_doc
             )
-            resp.raise_for_status()
+            # 409 on deterministic encrypted chunk IDs means content already
+            # exists (content-addressed) — safe to skip.
+            if resp.status_code == 409 and e2ee:
+                pass
+            else:
+                resp.raise_for_status()
             chunk_ids.append(chunk_id)
 
         now_ms = int(time.time() * 1000)
@@ -482,7 +487,11 @@ class ObsidianVaultClient:
         resp = await client.put(
             f"/{encode_doc_id(new_chunk_id)}", json=chunk_doc
         )
-        resp.raise_for_status()
+        # 409 on deterministic encrypted chunk IDs = content-addressed, safe to skip.
+        if resp.status_code == 409 and e2ee:
+            pass
+        else:
+            resp.raise_for_status()
 
         # Compute total size
         total_size = 0
@@ -595,8 +604,6 @@ class ObsidianVaultClient:
         we fetch and decrypt chunks in-memory.  For non-encrypted vaults,
         the original Mango-based approach is used.
         """
-        import re
-
         e2ee = await self._get_e2ee()
 
         if e2ee:
