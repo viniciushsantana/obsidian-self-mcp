@@ -131,6 +131,61 @@ class E2EEHandler:
         return plaintext_bytes.decode("utf-8")
 
     # ------------------------------------------------------------------
+    # Legacy chunk decryption (V1 / pre-HKDF)
+    # ------------------------------------------------------------------
+
+    def decrypt_chunk_legacy(self, data: str) -> str:
+        """Decrypt legacy chunk data. Dispatches by prefix."""
+        if data.startswith("%="):
+            raise EncryptionError("HKDF data passed to legacy decrypt")
+        if data.startswith("%~"):
+            raise EncryptionError("V3 encryption not supported")
+        if data.startswith("%"):
+            return self._decrypt_pre_hkdf(data)
+        if data.startswith("["):
+            return self._decrypt_v1_json(data)
+        raise EncryptionError(f"Unknown legacy format: {data[:10]!r}")
+
+    def _decrypt_pre_hkdf(self, data: str) -> str:
+        if len(data) < 65:
+            raise EncryptionError("Pre-HKDF payload too short")
+        iv = bytes.fromhex(data[1:33])
+        salt = bytes.fromhex(data[33:65])
+        ct_b64 = data[65:]
+        ct = base64.b64decode(ct_b64)
+        for auto_calc in (True, False):
+            try:
+                key = _legacy_derive_key(self._passphrase, salt, auto_calc)
+                aesgcm = AESGCM(key)
+                return aesgcm.decrypt(iv, ct, None).decode("utf-8")
+            except Exception:
+                if not auto_calc:
+                    raise EncryptionError("Decryption failed — wrong passphrase or corrupted data")
+        raise EncryptionError("Decryption failed")
+
+    def _decrypt_v1_json(self, data: str) -> str:
+        try:
+            parts = json.loads(data)
+        except json.JSONDecodeError as e:
+            raise EncryptionError(f"Invalid V1 JSON: {e}") from e
+        if not isinstance(parts, list) or len(parts) != 3:
+            raise EncryptionError("V1 JSON array must have exactly 3 elements")
+        ct_b64, iv_hex, salt_hex = parts
+        ct = base64.b64decode(ct_b64)
+        iv = bytes.fromhex(iv_hex)
+        salt = bytes.fromhex(salt_hex)
+        for auto_calc in (True, False):
+            try:
+                key = _legacy_derive_key(self._passphrase, salt, auto_calc)
+                aesgcm = AESGCM(key)
+                plaintext_bytes = aesgcm.decrypt(iv, ct, None)
+                return json.loads(plaintext_bytes.decode("utf-8"))
+            except Exception:
+                if not auto_calc:
+                    raise EncryptionError("Decryption failed — wrong passphrase or corrupted data")
+        raise EncryptionError("Decryption failed")
+
+    # ------------------------------------------------------------------
     # Metadata encryption
     # ------------------------------------------------------------------
 
@@ -270,6 +325,45 @@ class E2EEHandler:
 # ---------------------------------------------------------------------------
 # Module-level helpers (no passphrase / no handler)
 # ---------------------------------------------------------------------------
+
+
+LEGACY_DEFAULT_ITERATIONS = 100_000
+
+
+def _legacy_iteration_count(passphrase: str, auto_calculate: bool) -> int:
+    if not auto_calculate:
+        return LEGACY_DEFAULT_ITERATIONS
+    passphrase_len = 15 - len(passphrase)
+    return max(0, passphrase_len) * 1000 + 121 - passphrase_len
+
+
+def _legacy_derive_key(passphrase: str, salt: bytes, auto_calculate: bool) -> bytes:
+    digest = hashlib.sha256(passphrase.encode("utf-8")).digest()
+    iterations = _legacy_iteration_count(passphrase, auto_calculate)
+    kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=iterations)
+    return kdf.derive(digest)
+
+
+def encrypt_legacy_pre_hkdf(plaintext: str, passphrase: str) -> str:
+    """Test helper: encrypt in pre-HKDF format %<hex_iv><hex_salt><base64_ct>."""
+    iv = os.urandom(16)
+    salt = os.urandom(16)
+    key = _legacy_derive_key(passphrase, salt, auto_calculate=False)
+    aesgcm = AESGCM(key)
+    ct = aesgcm.encrypt(iv, plaintext.encode("utf-8"), None)
+    return "%" + iv.hex() + salt.hex() + base64.b64encode(ct).decode("ascii")
+
+
+def encrypt_legacy_v1_json(plaintext: str, passphrase: str) -> str:
+    """Test helper: encrypt in V1 JSON format ["base64_ct","hex_iv","hex_salt"]."""
+    iv = os.urandom(16)
+    salt = os.urandom(16)
+    key = _legacy_derive_key(passphrase, salt, auto_calculate=False)
+    aesgcm = AESGCM(key)
+    json_str = json.dumps(plaintext)
+    ct = aesgcm.encrypt(iv, json_str.encode("utf-8"), None)
+    ct_b64 = base64.b64encode(ct).decode("ascii")
+    return f'["{ct_b64}","{iv.hex()}","{salt.hex()}"]'
 
 
 def detect_encryption_version(data: str) -> str:

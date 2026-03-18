@@ -263,3 +263,37 @@ class TestLegacyDecryption:
 
     def test_detect_encryption_version_unencrypted(self):
         assert detect_encryption_version("plain text") == "unencrypted"
+
+
+# ---------------------------------------------------------------------------
+# Task 8b: Legacy V1/pre-HKDF chunk decryption
+# ---------------------------------------------------------------------------
+
+from obsidian_self_mcp.encryption import encrypt_legacy_pre_hkdf, encrypt_legacy_v1_json
+
+
+class TestLegacyDecryptionImpl:
+    def test_decrypt_pre_hkdf_round_trip(self, handler):
+        plaintext = "hello legacy pre-hkdf"
+        encrypted = encrypt_legacy_pre_hkdf(plaintext, "test-passphrase")
+        assert encrypted.startswith("%")
+        assert not encrypted.startswith("%=")
+        decrypted = handler.decrypt_chunk_legacy(encrypted)
+        assert decrypted == plaintext
+
+    def test_decrypt_v1_json_round_trip(self, handler):
+        plaintext = "hello legacy v1 json"
+        encrypted = encrypt_legacy_v1_json(plaintext, "test-passphrase")
+        assert encrypted.startswith("[")
+        decrypted = handler.decrypt_chunk_legacy(encrypted)
+        assert decrypted == plaintext
+
+    def test_decrypt_legacy_wrong_passphrase_raises(self):
+        encrypted = encrypt_legacy_pre_hkdf("secret", "correct-passphrase")
+        wrong_handler = E2EEHandler(passphrase="wrong-passphrase", pbkdf2_salt=b"\x00" * 32)
+        with pytest.raises(EncryptionError):
+            wrong_handler.decrypt_chunk_legacy(encrypted)
+
+    def test_decrypt_v3_raises(self, handler):
+        with pytest.raises(EncryptionError):
+            handler.decrypt_chunk_legacy("%~something")
