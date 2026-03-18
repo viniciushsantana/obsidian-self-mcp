@@ -8,6 +8,13 @@ from collections import defaultdict
 import httpx
 
 from .config import Config
+from .encryption import (
+    E2EEHandler,
+    EncryptionError,
+    detect_encryption_version,
+    fetch_pbkdf2_salt,
+    validate_no_encryption,
+)
 from .models import BacklinkInfo, FolderInfo, NoteContent, NoteMetadata, SearchResult
 from .utils import (
     encode_doc_id,
@@ -15,6 +22,7 @@ from .utils import (
     extract_tags,
     extract_wikilinks,
     generate_chunk_id,
+    generate_encrypted_chunk_id,
     normalize_doc_id,
     set_frontmatter,
 )
@@ -32,6 +40,9 @@ class ObsidianVaultClient:
     def __init__(self, config: Config | None = None):
         self.config = config or Config()
         self._client: httpx.AsyncClient | None = None
+        self._e2ee: E2EEHandler | None = None
+        self._e2ee_initialized = False
+        self._doc_cache: dict[str, dict] | None = None
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
@@ -47,10 +58,43 @@ class ObsidianVaultClient:
         if self._client and not self._client.is_closed:
             await self._client.aclose()
 
+    async def _get_e2ee(self) -> E2EEHandler | None:
+        """Lazily initialize E2EE handler from config passphrase."""
+        if self._e2ee_initialized:
+            return self._e2ee
+        self._e2ee_initialized = True
+        if not self.config.passphrase:
+            return None
+        client = await self._get_client()
+        salt = await fetch_pbkdf2_salt(client)
+        self._e2ee = E2EEHandler(
+            passphrase=self.config.passphrase, pbkdf2_salt=salt
+        )
+        return self._e2ee
+
     # ── Low-level helpers ──────────────────────────────────────────
 
     async def _get_doc(self, path: str) -> dict | None:
-        """Fetch a doc by vault path, trying both ID conventions."""
+        """Fetch a doc by vault path.
+
+        For encrypted vaults, uses a lazily-built cache (populated from
+        ``_get_all_file_docs``) keyed by ``path.lower()``.  For non-encrypted
+        vaults, falls back to direct CouchDB lookup by ID.
+        """
+        e2ee = await self._get_e2ee()
+
+        if e2ee:
+            # Use cache for encrypted vaults (paths are inside encrypted metadata)
+            if self._doc_cache is None:
+                all_docs = await self._get_all_file_docs()
+                self._doc_cache = {}
+                for doc in all_docs:
+                    doc_path = doc.get("path", "")
+                    if doc_path:
+                        self._doc_cache[doc_path.lower()] = doc
+            return self._doc_cache.get(path.strip("/").lower())
+
+        # Non-encrypted: direct lookup by CouchDB doc ID
         client = await self._get_client()
         doc_id = normalize_doc_id(path)
 
@@ -68,10 +112,14 @@ class ObsidianVaultClient:
         return None
 
     async def _fetch_chunks(self, chunk_ids: list[str]) -> dict[str, str]:
-        """Batch-fetch chunks via POST _all_docs. Returns {chunk_id: data}."""
+        """Batch-fetch chunks via POST _all_docs. Returns {chunk_id: data}.
+
+        When E2EE is active, encrypted chunk data is decrypted transparently.
+        """
         if not chunk_ids:
             return {}
         client = await self._get_client()
+        e2ee = await self._get_e2ee()
         resp = await client.post(
             "/_all_docs",
             json={"keys": chunk_ids},
@@ -81,16 +129,70 @@ class ObsidianVaultClient:
         result = {}
         for row in resp.json().get("rows", []):
             doc = row.get("doc")
-            if doc and "data" in doc:
-                result[row["id"]] = doc["data"]
+            if not doc or "data" not in doc:
+                continue
+            data = doc["data"]
+            if e2ee:
+                if e2ee.is_encrypted_chunk(doc) and doc.get("e_"):
+                    version = detect_encryption_version(data)
+                    if version == "hkdf":
+                        data = e2ee.decrypt_chunk(data)
+                    elif version in ("pre_hkdf", "v1_json"):
+                        data = e2ee.decrypt_chunk_legacy(data)
+                    elif version == "v3":
+                        raise EncryptionError(
+                            "V3 encryption not supported"
+                        )
+            else:
+                validate_no_encryption(doc)
+            result[row["id"]] = data
         return result
 
     async def _get_all_file_docs(self) -> list[dict]:
-        """Fetch all file docs (skip chunks, design docs, index docs)."""
+        """Fetch all file docs (skip chunks, design docs, index docs).
+
+        When E2EE is active, obfuscated ``f:`` docs have their encrypted
+        metadata decrypted and written back onto the doc dict in-place so
+        downstream code works unchanged.
+        """
         client = await self._get_client()
+        e2ee = await self._get_e2ee()
         docs = []
 
-        # Range 1: docs before "h:" (chunk prefix)
+        def _process_doc(doc: dict) -> bool:
+            """Process a single doc row. Returns True if it should be kept."""
+            doc_id = doc.get("_id", "")
+            if doc_id == "syncinfo":
+                return False
+
+            if e2ee:
+                if e2ee.is_obfuscated_entry(doc):
+                    # Decrypt metadata from path field
+                    path_field = doc.get("path", "")
+                    if isinstance(path_field, str) and path_field.startswith("/\\:"):
+                        meta = e2ee.decrypt_metadata(path_field)
+                        doc["path"] = meta.get("path", "")
+                        doc["mtime"] = meta.get("mtime", 0)
+                        doc["ctime"] = meta.get("ctime", 0)
+                        doc["size"] = meta.get("size", 0)
+                        doc["children"] = meta.get("children", [])
+                        return True
+                    elif isinstance(path_field, str) and path_field.startswith("%") and len(path_field) > 64:
+                        # Legacy V1 obfuscated path — skip
+                        return False
+                    return True
+                else:
+                    # Non-f: doc in encrypted vault
+                    if doc.get("type") in ("plain", "newnote") and "children" in doc:
+                        e2ee.validate_file_doc(doc)
+                    return False
+            else:
+                if doc.get("type") in ("plain", "newnote") and "children" in doc:
+                    validate_no_encryption(doc)
+                    return True
+                return False
+
+        # Range 1: docs before "h:" (chunk prefix) — includes f: docs
         resp = await client.get(
             "/_all_docs",
             params={
@@ -102,7 +204,7 @@ class ObsidianVaultClient:
         resp.raise_for_status()
         for row in resp.json().get("rows", []):
             doc = row.get("doc", {})
-            if doc.get("type") in ("plain", "newnote") and "children" in doc:
+            if _process_doc(doc):
                 docs.append(doc)
 
         # Range 2: docs after "h:~" (after all chunks)
@@ -116,7 +218,7 @@ class ObsidianVaultClient:
         resp.raise_for_status()
         for row in resp.json().get("rows", []):
             doc = row.get("doc", {})
-            if doc.get("type") in ("plain", "newnote") and "children" in doc:
+            if _process_doc(doc):
                 docs.append(doc)
 
         return docs
